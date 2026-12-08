@@ -6,11 +6,71 @@
 // --- GANTI SESUAI KEBUTUHAN ---
 const SUPABASE_URL = 'https://ismjupxoiywttkrekmfg.supabase.co';
 const SUPABASE_ANON_KEY = 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6ImlzbWp1cHhvaXl3dHRrcmVrbWZnIiwicm9sZSI6ImFub24iLCJpYXQiOjE3NzkyNzc4MDEsImV4cCI6MjA5NDg1MzgwMX0.WVwqEdkPQ_x9NWR8QXTm85mIAvN8d9V2FaMJ2NiAMC0';
-const ADMIN_PIN = '1234'; // <-- GANTI PIN OWNER DI SINI
-const SESSION_KEY = 'investor_tracker_admin_session_v1';
+const EDGE_FUNCTION_BASE_URL = 'https://ulxirpihvpgcgmkontnp.supabase.co/functions/v1/rocky-notif';
+const SESSION_KEY = 'investor_tracker_admin_session_v2';
 // --------------------------------
 
 const sb = window.supabase.createClient(SUPABASE_URL, SUPABASE_ANON_KEY);
+
+function getStoredAdminSession() {
+  try {
+    const raw = localStorage.getItem(SESSION_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw);
+    if (!parsed || !parsed.token || !parsed.admin) {
+      localStorage.removeItem(SESSION_KEY);
+      return null;
+    }
+    return parsed;
+  } catch {
+    localStorage.removeItem(SESSION_KEY);
+    return null;
+  }
+}
+
+function getAdminData() {
+  return getStoredAdminSession()?.admin || {};
+}
+
+async function callAdminEdge(path, payload = {}) {
+  const session = getStoredAdminSession();
+  const headers = { 'Content-Type': 'application/json' };
+  if (session?.token) headers.Authorization = `Bearer ${session.token}`;
+  const res = await fetch(`${EDGE_FUNCTION_BASE_URL}${path}`, {
+    method: 'POST',
+    headers,
+    body: JSON.stringify(payload),
+  });
+  const data = await res.json().catch(() => ({}));
+  return { res, data };
+}
+
+async function verifyAdminInvestorPin(pin) {
+  const cleanPin = String(pin || '').trim();
+  if (!cleanPin) return { ok: false, error: 'PIN wajib diisi' };
+  const { res, data } = await callAdminEdge('/auth-admin-investor-verify', { pin: cleanPin });
+  if (res.status === 401 && /sesi/i.test(String(data.error || ''))) {
+    localStorage.removeItem(SESSION_KEY);
+    toast(data.error || 'Sesi berakhir, silakan login ulang', true);
+    renderPinScreen();
+    return { ok: false, sessionExpired: true };
+  }
+  return { ok: Boolean(res.ok && data.ok), error: data.error || 'PIN salah' };
+}
+
+async function notifyInvestorDirect(investorId, type, title, body) {
+  try {
+    if (!investorId) return;
+    await callAdminEdge('/notify-investor-direct', {
+      investor_id: investorId,
+      type,
+      title,
+      body,
+    });
+  } catch (err) {
+    console.warn('[NOTIF INVESTOR] Gagal:', err);
+  }
+}
 const $ = (id) => document.getElementById(id);
 const esc = (s) => String(s ?? '').replace(/[&<>'"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', "'": '&#39;', '"': '&quot;' }[c]));
 const rp = (n) => `Rp ${new Intl.NumberFormat('id-ID').format(Math.round(Number(n || 0)))}`;
@@ -95,56 +155,34 @@ window.togglePin = function() {
 window.attemptLogin = async function () {
   const username = ($('loginUsername')?.value || '').trim();
   const pin = ($('loginPin')?.value || '').trim();
-  
+
   if (!username || !pin) return toast('Masukkan Username dan PIN!', true);
 
   setBusy(true);
   try {
-    // Check if table exists and has rows
-    const { data: allAdmins, error: listError } = await sb.from('admin_investor').select('id').limit(1);
-    
-    // If table doesn't exist or is completely empty, allow fallback
-    if (listError || !allAdmins || allAdmins.length === 0) {
-      if (username === 'admin' && pin === String(ADMIN_PIN)) {
-        localStorage.setItem(SESSION_KEY, JSON.stringify({ id: 'fallback', username: 'admin', pin: String(ADMIN_PIN), is_fallback: true }));
-        boot();
-        return;
-      } else {
-        if (listError && listError.code === '42P01') {
-          return toast('Tabel admin_investor belum dibuat. Login default: admin / ' + ADMIN_PIN, true);
-        }
-        if (listError) {
-          console.error("Supabase listError:", listError);
-          alert("Error Supabase: " + listError.message);
-        } else if (!allAdmins || allAdmins.length === 0) {
-          alert("Tabel admin_investor kosong! Tidak ada data admin.");
-        }
-        return toast('Username atau PIN salah', true);
-      }
+    const res = await fetch(`${EDGE_FUNCTION_BASE_URL}/auth-admin-investor-login`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ username, pin }),
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok || !data.ok || !data.sessionToken || !data.admin) {
+      return toast(data.error || 'Username atau PIN salah', true);
     }
 
-    // Table exists and has at least 1 admin, verify credentials
-    const { data, error } = await sb.from('admin_investor')
-      .select('*')
-      .ilike('username', username)
-      .eq('pin', pin)
-      .single();
-      
-    if (error) throw error;
-    
-    if (data) {
-      localStorage.setItem(SESSION_KEY, JSON.stringify(data));
-      boot();
-    }
+    localStorage.removeItem('investor_tracker_admin_session_v1');
+    localStorage.setItem(SESSION_KEY, JSON.stringify({ token: data.sessionToken, admin: data.admin }));
+    boot();
   } catch (e) {
     console.error(e);
-    toast('Username atau PIN salah', true);
+    toast('Gagal terhubung ke server login', true);
   } finally {
     setBusy(false);
   }
 };
 window.logoutAdmin = function () {
   localStorage.removeItem(SESSION_KEY);
+  localStorage.removeItem('investor_tracker_admin_session_v1');
   renderPinScreen();
 };
 
@@ -166,7 +204,7 @@ async function loadInvestorProducts() {
   if (!error) state.investorProducts = data || [];
 }
 async function loadDistributions() {
-  const { data, error } = await sb.from('profit_distributions').select('*, investment_batches(batch_name, investors(name))').order('created_at', { ascending: false }).limit(100);
+  const { data, error } = await sb.from('profit_distributions').select('*, investment_batches(batch_name, investor_id, investors(name))').order('created_at', { ascending: false }).limit(100);
   if (!error) state.distributions = data || [];
 }
 
@@ -708,9 +746,9 @@ function renderDistribution() {
 }
 
 function renderPengaturan() {
-  const adminData = JSON.parse(localStorage.getItem(SESSION_KEY) || '{}');
+  const adminData = getAdminData();
   const isFallback = adminData.is_fallback;
-  
+
   return `
     ${header('Pengaturan', 'Ubah kredensial admin')}
     <div class="content">
@@ -720,44 +758,47 @@ function renderPengaturan() {
           <p style="font-size:0.875rem">Tabel <strong>admin_investor</strong> belum dibuat di Supabase. Anda login menggunakan kredensial bawaan. Silakan jalankan kode SQL untuk membuat tabel terlebih dahulu agar bisa mengubah Username/PIN.</p>
         </div>
       ` : ''}
-      
+
       <div class="card pad mb">
         <h3 class="mb">Ubah Username & PIN</h3>
         <div class="form-group">
           <label>Username Baru</label>
-          <input type="text" id="newAdminUser" class="input" placeholder="Masukkan username baru" value="${adminData.username || ''}" ${isFallback ? 'disabled' : ''}>
+          <input type="text" id="newAdminUser" class="input" placeholder="Masukkan username baru" value="${esc(adminData.username || '')}" ${isFallback ? 'disabled' : ''}>
         </div>
         <div class="form-group">
           <label>PIN Baru (Angka)</label>
-          <input type="number" pattern="[0-9]*" inputmode="numeric" id="newAdminPin" class="input" placeholder="Masukkan PIN baru" value="${adminData.pin || ''}" ${isFallback ? 'disabled' : ''}>
+          <input type="password" pattern="[0-9]*" inputmode="numeric" id="newAdminPin" class="input" placeholder="Masukkan PIN baru" value="" ${isFallback ? 'disabled' : ''}>
         </div>
-        <button class="btn success full mt" onclick="updateAdminCredentials('${adminData.id}')" ${isFallback ? 'disabled' : ''}><i class="fas fa-save"></i> Simpan Perubahan</button>
+        <button class="btn success full mt" onclick="updateAdminCredentials('${esc(adminData.id || '')}')" ${isFallback ? 'disabled' : ''}><i class="fas fa-save"></i> Simpan Perubahan</button>
       </div>
     </div>
   `;
 }
 
 window.updateAdminCredentials = async function(id) {
-  if (id === 'fallback') return;
+  if (!id || id === 'fallback') return;
   const username = ($('newAdminUser')?.value || '').trim();
   const pin = ($('newAdminPin')?.value || '').trim();
-  
+
   if (!username || !pin) return toast('Username dan PIN tidak boleh kosong', true);
-  
+
   const confirmPin = prompt('Masukkan PIN lama untuk verifikasi:');
-  const adminData = JSON.parse(localStorage.getItem(SESSION_KEY) || '{}');
-  if (String(confirmPin) !== String(adminData.pin)) return toast('PIN salah!', true);
-  
+  if (confirmPin === null) return;
+
   setBusy(true);
   try {
-    const { error } = await sb.from('admin_investor').update({ username, pin }).eq('id', id);
-    if (error) throw error;
-    
-    // Update session
-    adminData.username = username;
-    adminData.pin = pin;
-    localStorage.setItem(SESSION_KEY, JSON.stringify(adminData));
-    
+    const { res, data } = await callAdminEdge('/auth-admin-investor-update', {
+      current_pin: String(confirmPin).trim(),
+      username,
+      pin,
+    });
+    if (!res.ok || !data.ok) {
+      return toast(data.error || 'Gagal mengubah kredensial', true);
+    }
+
+    localStorage.setItem(SESSION_KEY, JSON.stringify({ token: data.sessionToken, admin: data.admin }));
+    const pinInput = $('newAdminPin');
+    if (pinInput) pinInput.value = '';
     toast('Kredensial berhasil diubah!');
   } catch(err) {
     console.error(err);
@@ -1146,11 +1187,14 @@ window.confirmCairkan = async function (batchId) {
 
   const pin = prompt('Masukkan PIN admin untuk konfirmasi:');
   if (pin === null) return;
-  const adminData = JSON.parse(localStorage.getItem(SESSION_KEY) || '{}');
-  const expectedPin = adminData.pin || String(ADMIN_PIN);
-  if (String(pin) !== String(expectedPin)) return toast('PIN salah', true);
   setBusy(true);
   try {
+    const verify = await verifyAdminInvestorPin(pin);
+    if (!verify.ok) {
+      if (!verify.sessionExpired) toast(verify.error || 'PIN salah', true);
+      return;
+    }
+
     const payload = {
       batch_id: batchId,
       period,
@@ -1166,6 +1210,13 @@ window.confirmCairkan = async function (batchId) {
     if (error) throw error;
     closeModal('cairkanModal');
     await loadDistributions();
+    const batchObj = state.batches.find(x => String(x.id) === String(batchId));
+    notifyInvestorDirect(
+      batchObj?.investor_id,
+      'investor_distribution',
+      'Pencairan Profit Diproses 📊',
+      `Pencairan ${rp(amount)} untuk batch ${batchObj?.batch_name || ''} (${period}) telah dicatat admin.`
+    );
     toast('Pencairan dicatat. Cek tab Pencairan untuk tandai sudah dibayar.');
     go('distribution');
   } catch (err) {
@@ -1179,10 +1230,17 @@ window.markPaid = async function (id) {
   if (!confirm('Tandai pencairan ini sudah dibayar ke investor?')) return;
   setBusy(true);
   try {
+    const distObj = state.distributions.find(d => String(d.id) === String(id));
     const { error } = await sb.from('profit_distributions').update({ paid_to_investor: true, paid_at: new Date().toISOString() }).eq('id', id);
     if (error) throw error;
     await loadDistributions();
     render();
+    notifyInvestorDirect(
+      distObj?.investment_batches?.investor_id,
+      'investor_distribution_paid',
+      'Profit Sudah Ditransfer 💸',
+      `Pencairan ${rp(distObj?.investor_share_amount || 0)} untuk batch ${distObj?.investment_batches?.batch_name || ''} telah ditandai dibayar.`
+    );
     toast('Ditandai sudah dicairkan');
   } catch (err) {
     console.error(err);
@@ -1245,7 +1303,7 @@ async function boot() {
   render();
 }
 
-if (localStorage.getItem(SESSION_KEY)) {
+if (getStoredAdminSession()) {
   boot();
 } else {
   renderPinScreen();
@@ -1516,6 +1574,12 @@ window.approvePurchase = async function(purchaseId, investorId, catalogId, lots,
       lots_pending: Math.max(0, (catalog?.lots_pending || 0) - lots),
       status: ((catalog?.lots_sold || 0) + lots) >= (catalog?.max_lots || 0) ? 'full' : 'open',
     }).eq('id', catalogId);
+    notifyInvestorDirect(
+      investorId,
+      'investor_lot_approved',
+      'Pembelian Lot Disetujui ✅',
+      `Pembelian ${lots} lot ${batchName} (${rp(amount)}) telah disetujui admin & aktif mulai ${activeMonthStr}.`
+    );
     toast('Pembelian disetujui! Batch investasi dibuat.');
     await Promise.all([loadCatalog(), loadPurchases()]);
     render();
@@ -1527,8 +1591,15 @@ window.rejectPurchase = async function(id) {
   requireAdminPin(async () => {
     setBusy(true);
     try {
+      const pObj = state.purchases.find(p => String(p.id) === String(id));
       const { error } = await sb.from('investment_purchases').update({ approval_status: 'rejected' }).eq('id', id);
       if (error) throw error;
+      notifyInvestorDirect(
+        pObj?.investor_id,
+        'investor_lot_rejected',
+        'Pembelian Lot Ditolak',
+        `Pembelian ${pObj?.lots || ''} lot ${pObj?.investment_batch_catalog?.batch_name || ''} tidak disetujui admin.`
+      );
       await refreshLotMgmt();
       toast('Pembelian ditolak');
     } catch (err) { alert(err.message); }
@@ -1579,10 +1650,28 @@ window.requireAdminPin = function(callback) {
   document.body.appendChild(modal);
   const input = modal.querySelector('#confirmActionPin');
   setTimeout(() => input.focus(), 100);
-  modal.querySelector('#confirmActionBtn').onclick = () => {
-    const adminData = JSON.parse(localStorage.getItem(SESSION_KEY) || '{}');
-    if (String(input.value) === String(adminData.pin || ADMIN_PIN)) {
-      modal.remove(); callback();
-    } else { toast('PIN Salah!', true); input.value = ''; input.focus(); }
+  const confirmBtn = modal.querySelector('#confirmActionBtn');
+  confirmBtn.onclick = async () => {
+    const rawPin = String(input.value || '').trim();
+    if (!rawPin) { toast('PIN wajib diisi', true); input.focus(); return; }
+    confirmBtn.disabled = true;
+    confirmBtn.textContent = 'Memeriksa...';
+    try {
+      const verify = await verifyAdminInvestorPin(rawPin);
+      if (verify.ok) {
+        modal.remove();
+        callback();
+      } else {
+        if (verify.sessionExpired) { modal.remove(); return; }
+        toast(verify.error || 'PIN Salah!', true);
+        input.value = '';
+        input.focus();
+      }
+    } finally {
+      if (confirmBtn.isConnected) {
+        confirmBtn.disabled = false;
+        confirmBtn.textContent = 'Konfirmasi';
+      }
+    }
   };
 };
