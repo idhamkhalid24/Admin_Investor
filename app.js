@@ -1346,6 +1346,7 @@ async function loadPurchases() {
     await sb.from('investment_purchases')
       .delete()
       .in('payment_status', ['pending', 'failed'])
+      .not('midtrans_order_id', 'like', 'CASH-%')
       .lt('created_at', yesterday.toISOString());
   } catch(e) {
     console.warn('Auto cleanup failed', e);
@@ -1364,7 +1365,7 @@ async function loadPurchases() {
 function renderLotManagement() {
   const catalog = state.catalog || [];
   const purchases = state.purchases || [];
-  const pendingPurchases = purchases.filter(p => p.payment_status === 'paid' && p.approval_status === 'waiting');
+  const pendingPurchases = purchases.filter(p => p.approval_status === 'waiting' && (p.payment_status === 'paid' || String(p.midtrans_order_id || '').startsWith('CASH-')));
 
   const catalogRows = catalog.map(c => `
     <tr style="border-bottom: 1px solid var(--border);">
@@ -1380,13 +1381,14 @@ function renderLotManagement() {
 
   const purchaseRows = purchases.map(p => {
     const statusColor = { paid: '#059669', pending: '#D97706', expired: '#6B7280', failed: '#DC2626' }[p.payment_status] || '#6B7280';
-    const canApprove = p.payment_status === 'paid' && p.approval_status === 'waiting';
+    const isCash = String(p.midtrans_order_id || '').startsWith('CASH-');
+    const canApprove = p.approval_status === 'waiting' && (p.payment_status === 'paid' || isCash);
     return `
     <tr style="border-bottom: 1px solid var(--border);">
       <td style="padding:12px 8px;font-weight:800;">${esc(p.investors?.name || '-')}</td>
       <td style="padding:12px 8px;">${esc(p.investment_batch_catalog?.batch_name || '-')}</td>
       <td style="padding:12px 8px;text-align:right;">${p.lots} lot<br><small style="color:var(--text-muted)">${rp(p.amount)}</small></td>
-      <td style="padding:12px 8px;text-align:center;"><span style="color:${statusColor};font-weight:700;">${p.payment_status.toUpperCase()}</span></td>
+      <td style="padding:12px 8px;text-align:center;"><span style="color:${statusColor};font-weight:700;">${isCash ? '💵 CASH' : p.payment_status.toUpperCase()}</span></td>
       <td style="padding:12px 8px;text-align:center;"><span class="badge ${p.approval_status === 'approved' ? 'success' : p.approval_status === 'rejected' ? 'err' : 'pending'}">${p.approval_status === 'approved' ? 'DISETUJUI' : p.approval_status === 'rejected' ? 'DITOLAK' : 'MENUNGGU'}</span></td>
       <td style="padding:12px 8px;text-align:center;">${new Date(p.created_at).toLocaleDateString('id-ID')}</td>
       <td style="padding:12px 8px;display:flex;gap:4px;justify-content:center;align-items:center;">
@@ -1586,7 +1588,7 @@ window.approvePurchase = async function(purchaseId, investorId, catalogId, lots,
     }).select().single();
     if (batchErr) throw batchErr;
     const { error: updateErr } = await sb.from('investment_purchases').update({
-      approval_status: 'approved', approved_at: new Date().toISOString(), batch_id: newBatch.id,
+      approval_status: 'approved', payment_status: 'paid', paid_at: new Date().toISOString(), approved_at: new Date().toISOString(), batch_id: newBatch.id,
     }).eq('id', purchaseId);
     if (updateErr) throw updateErr;
     await sb.from('investment_batch_catalog').update({
