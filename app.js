@@ -1570,6 +1570,18 @@ window.deleteCatalog = async function(id, name) {
   });
 };
 
+// Lepaskan slot lots_pending milik pembelian yang masih menunggu (Cash/online),
+// dipakai saat pembelian ditolak atau dihapus agar slot tidak nyangkut selamanya.
+async function releasePendingLots(purchase) {
+  if (!purchase || purchase.approval_status !== 'waiting' || !purchase.catalog_id) return;
+  const { data: cat } = await sb.from('investment_batch_catalog')
+    .select('lots_pending').eq('id', purchase.catalog_id).single();
+  if (!cat) return;
+  await sb.from('investment_batch_catalog').update({
+    lots_pending: Math.max(0, (Number(cat.lots_pending) || 0) - (Number(purchase.lots) || 0)),
+  }).eq('id', purchase.catalog_id);
+}
+
 window.approvePurchase = async function(purchaseId, investorId, catalogId, lots, amount) {
   const now = new Date();
   const nextMonth = new Date(now.getFullYear(), now.getMonth() + 1, 1);
@@ -1583,14 +1595,25 @@ window.approvePurchase = async function(purchaseId, investorId, catalogId, lots,
   try {
     const catalog = state.catalog.find(c => c.id === catalogId);
     const batchName = catalog?.batch_name || 'Investasi';
-    const { data: newBatch, error: batchErr } = await sb.from('investment_batches').insert({
-      investor_id: investorId, batch_name: batchName, amount_invested: amount, status: 'active', start_date: activeMonthStr,
-    }).select().single();
-    if (batchErr) throw batchErr;
-    const { error: updateErr } = await sb.from('investment_purchases').update({
-      approval_status: 'approved', payment_status: 'paid', paid_at: new Date().toISOString(), approved_at: new Date().toISOString(), batch_id: newBatch.id,
-    }).eq('id', purchaseId);
-    if (updateErr) throw updateErr;
+    // Klaim dulu pembelian yang masih menunggu, supaya klik ganda / dua tab
+    // tidak membuat dua batch untuk pembelian yang sama.
+    const { data: claimed, error: claimErr } = await sb.from('investment_purchases').update({
+      approval_status: 'approved', payment_status: 'paid', paid_at: new Date().toISOString(), approved_at: new Date().toISOString(),
+    }).eq('id', purchaseId).eq('approval_status', 'waiting').select();
+    if (claimErr) throw claimErr;
+    if (!claimed || claimed.length === 0) throw new Error('Pembelian ini sudah diproses sebelumnya.');
+    let newBatch;
+    try {
+      const { data, error: batchErr } = await sb.from('investment_batches').insert({
+        investor_id: investorId, batch_name: batchName, amount_invested: amount, status: 'active', start_date: activeMonthStr,
+      }).select().single();
+      if (batchErr) throw batchErr;
+      newBatch = data;
+    } catch (batchErr) {
+      await sb.from('investment_purchases').update({ approval_status: 'waiting' }).eq('id', purchaseId);
+      throw batchErr;
+    }
+    await sb.from('investment_purchases').update({ batch_id: newBatch.id }).eq('id', purchaseId);
     await sb.from('investment_batch_catalog').update({
       lots_sold: (catalog?.lots_sold || 0) + lots,
       lots_pending: Math.max(0, (catalog?.lots_pending || 0) - lots),
@@ -1614,8 +1637,10 @@ window.rejectPurchase = async function(id) {
     setBusy(true);
     try {
       const pObj = state.purchases.find(p => String(p.id) === String(id));
-      const { error } = await sb.from('investment_purchases').update({ approval_status: 'rejected' }).eq('id', id);
+      const { data: rejected, error } = await sb.from('investment_purchases')
+        .update({ approval_status: 'rejected' }).eq('id', id).eq('approval_status', 'waiting').select();
       if (error) throw error;
+      if (rejected && rejected.length > 0) await releasePendingLots(pObj);
       notifyInvestorDirect(
         pObj?.investor_id,
         'investor_lot_rejected',
@@ -1633,8 +1658,10 @@ window.deletePurchase = async function(id) {
   requireAdminPin(async () => {
     setBusy(true);
     try {
+      const pObj = state.purchases.find(p => String(p.id) === String(id));
       const { error } = await sb.from('investment_purchases').delete().eq('id', id);
       if (error) throw error;
+      await releasePendingLots(pObj);
       await refreshLotMgmt();
       toast('Riwayat pembelian dihapus');
     } catch (err) { alert(err.message); }
@@ -1646,10 +1673,13 @@ window.deleteAllPendingPurchases = async function() {
   requireAdminPin(async () => {
     setBusy(true);
     try {
-      const { error } = await sb.from('investment_purchases').delete().in('payment_status', ['pending', 'failed']);
+      // Pesanan Cash status bayarnya juga 'pending', jangan ikut terhapus.
+      const { error } = await sb.from('investment_purchases').delete()
+        .in('payment_status', ['pending', 'failed'])
+        .not('midtrans_order_id', 'like', 'CASH-%');
       if (error) throw error;
       await refreshLotMgmt();
-      toast('Semua riwayat pending & gagal telah dibersihkan');
+      toast('Riwayat pending & gagal (selain Cash) telah dibersihkan');
     } catch (err) { alert(err.message); }
     finally { setBusy(false); }
   });
