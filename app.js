@@ -208,8 +208,15 @@ async function loadDistributions() {
   if (!error) state.distributions = data || [];
 }
 
-// Ambil transaksi 1 bulan dari tabel `transactions` (kompatibel dengan skema
-// { id text, data jsonb } yang dipakai aplikasi_admin_only & kasir staff).
+const adminInvestorArchiveClient = (typeof window !== 'undefined' && window.SamsungArchive)
+  ? window.SamsungArchive.createClient({
+      namespace: 'rocky_pusat',
+      supabaseUrl: SUPABASE_URL,
+      supabaseAnonKey: SUPABASE_ANON_KEY
+    })
+  : null;
+
+// Ambil transaksi 1 bulan dari tabel `transactions` (gabung Live Supabase + Arsip Samsung tanpa duplikat).
 async function fetchMonthTransactions(mk) {
   const out = [];
   let from = 0;
@@ -224,7 +231,20 @@ async function fetchMonthTransactions(mk) {
     if (data.length < pageSize) break;
     from += pageSize;
   }
-  return out.map(r => ({ id: r.id, ...(r.data || {}) }));
+  const liveRows = out.map(r => ({ id: r.id, ...(r.data || {}) }));
+  if (adminInvestorArchiveClient && mk) {
+    try {
+      const lockedSet = await adminInvestorArchiveClient.getLockedMonthsSet().catch(() => new Set());
+      if (mk < monthKey() || lockedSet.has(mk)) {
+        const archRes = await adminInvestorArchiveClient.fetchRecords('transactions', { month: mk, lockedOnly: true });
+        const archRows = (archRes?.rows || []).map(r => ({ id: r.id, ...((r && r.data && typeof r.data === 'object') ? r.data : r) }));
+        if (archRows.length && window.SamsungArchive) {
+          return window.SamsungArchive.mergeRows(archRows, liveRows, 'id');
+        }
+      }
+    } catch (_) {}
+  }
+  return liveRows;
 }
 
 function parseNoteLines(note) {
