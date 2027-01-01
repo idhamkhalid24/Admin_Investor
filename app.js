@@ -283,6 +283,7 @@ async function computeAllBatchStats(monthsBack = 3) {
 
   for (const mk of months) {
     const inPeriod = monthIndex < monthsBack;
+    const isCurrentMonth = mk === monthKey();
     monthIndex++;
     const txs = await fetchMonthTransactions(mk);
     for (const t of txs) {
@@ -293,7 +294,8 @@ async function computeAllBatchStats(monthsBack = 3) {
           const bId = match[1];
           const pAmt = Number(match[2]);
           if (finalStats[bId]) {
-            finalStats[bId].allShare = (finalStats[bId].allShare || 0) + pAmt;
+            if (isCurrentMonth) finalStats[bId].currentShare = (finalStats[bId].currentShare || 0) + pAmt;
+            else finalStats[bId].allShare = (finalStats[bId].allShare || 0) + pAmt;
             if (inPeriod) {
               finalStats[bId].investorShare += pAmt;
               finalStats[bId].netProfit += pAmt;
@@ -348,7 +350,8 @@ async function computeAllBatchStats(monthsBack = 3) {
         for (const pb of eligibleBatches) {
           const ratio = Number(pb.amount_invested || 0) / eligibleProjCap;
           
-          finalStats[pb.id].allShare = (finalStats[pb.id].allShare || 0) + (invShareLine * ratio);
+          if (isCurrentMonth) finalStats[pb.id].currentShare = (finalStats[pb.id].currentShare || 0) + (invShareLine * ratio);
+          else finalStats[pb.id].allShare = (finalStats[pb.id].allShare || 0) + (invShareLine * ratio);
           if (inPeriod) {
             finalStats[pb.id].omzet += (omzetLine * ratio);
             finalStats[pb.id].modal += (modalLine * ratio);
@@ -558,7 +561,11 @@ function renderDashboard() {
                       <div style="font-weight:800;font-size:0.85rem;color:#000">${rp(s.investorShare)}</div>
                     </div>
                     <div>
-                      <div class="stat-label" style="font-size:0.7rem">Sisa Belum Cair</div>
+                      <div class="stat-label" style="font-size:0.7rem">Bulan Ini (cair bln depan)</div>
+                      <div style="font-weight:800;font-size:0.85rem;color:#000">${rp(s.currentShare || 0)}</div>
+                    </div>
+                    <div>
+                      <div class="stat-label" style="font-size:0.7rem">Sisa Belum Cair (s/d bln lalu)</div>
                       <div style="font-weight:800;font-size:0.85rem;color:${(s.allShare ?? s.investorShare) - (s.withdrawnAmount || 0) > 0 ? 'var(--warning)' : 'var(--success)'}">${rp((s.allShare ?? s.investorShare) - (s.withdrawnAmount || 0))}</div>
                     </div>
                   </div>
