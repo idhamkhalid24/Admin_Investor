@@ -1198,7 +1198,7 @@ window.openCairkanModal = function (batchId) {
   const s = state.batchStats[batchId];
   const b = state.batches.find(x => String(x.id) === String(batchId));
   if (!s || !b) return;
-  const unwithdrawn = s.investorShare - (s.withdrawnAmount || 0);
+  const unwithdrawn = Math.round(s.investorShare - (s.withdrawnAmount || 0));
   if (unwithdrawn <= 0) return toast('Tidak ada sisa profit yang bisa dicairkan', true);
 
   const modal = $('cairkanModal');
@@ -1215,7 +1215,7 @@ window.openCairkanModal = function (batchId) {
         </div>
       </div>
       <div class="tiny">Nominal Pencairan</div>
-      <input id="distAmount" type="number" class="input" style="margin-top:6px;margin-bottom:10px; font-weight:bold" value="${Math.floor(unwithdrawn)}" max="${unwithdrawn}">
+      <input id="distAmount" type="number" class="input" style="margin-top:6px;margin-bottom:10px; font-weight:bold" value="${unwithdrawn}" max="${unwithdrawn}">
       <div class="tiny">Periode</div>
       <input id="distPeriod" class="input" style="margin-top:6px;margin-bottom:10px" value="${monthKey()}" placeholder="2026-08">
       <div class="tiny">Catatan (opsional)</div>
@@ -1229,7 +1229,7 @@ window.confirmCairkan = async function (batchId) {
   const period = $('distPeriod').value.trim() || monthKey();
   const note = $('distNote').value.trim();
   const amount = Number($('distAmount').value);
-  const unwithdrawn = s.investorShare - (s.withdrawnAmount || 0);
+  const unwithdrawn = Math.round(s.investorShare - (s.withdrawnAmount || 0));
   
   if (!amount || amount <= 0 || amount > unwithdrawn) {
     return toast('Nominal pencairan tidak valid', true);
