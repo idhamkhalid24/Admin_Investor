@@ -1343,11 +1343,17 @@ async function loadPurchases() {
   try {
     const yesterday = new Date();
     yesterday.setHours(0,0,0,0);
-    await sb.from('investment_purchases')
-      .delete()
+    // Ambil dulu yang akan dihapus supaya slot lots_pending-nya bisa dilepas,
+    // kalau tidak slotnya nyangkut dan batch kelihatan lebih penuh.
+    const { data: stale } = await sb.from('investment_purchases')
+      .select('id, catalog_id, lots, approval_status')
       .in('payment_status', ['pending', 'failed'])
       .not('midtrans_order_id', 'like', 'CASH-%')
       .lt('created_at', yesterday.toISOString());
+    if (stale && stale.length > 0) {
+      await sb.from('investment_purchases').delete().in('id', stale.map(p => p.id));
+      await releasePendingLotsBulk(stale);
+    }
   } catch(e) {
     console.warn('Auto cleanup failed', e);
   }
@@ -1582,7 +1588,36 @@ async function releasePendingLots(purchase) {
   }).eq('id', purchase.catalog_id);
 }
 
+// Versi banyak pembelian sekaligus (Hapus Pending / bersih-bersih otomatis).
+// Hanya yang masih 'waiting' yang slotnya dilepas; yang sudah ditolak slotnya
+// sudah dilepas saat penolakan, jangan dilepas dua kali.
+async function releasePendingLotsBulk(purchases) {
+  const perCatalog = {};
+  for (const p of purchases || []) {
+    if (!p || p.approval_status !== 'waiting' || !p.catalog_id) continue;
+    perCatalog[p.catalog_id] = (perCatalog[p.catalog_id] || 0) + (Number(p.lots) || 0);
+  }
+  for (const [catalogId, lots] of Object.entries(perCatalog)) {
+    if (!lots) continue;
+    const { data: cat } = await sb.from('investment_batch_catalog')
+      .select('lots_pending').eq('id', catalogId).single();
+    if (!cat) continue;
+    await sb.from('investment_batch_catalog').update({
+      lots_pending: Math.max(0, (Number(cat.lots_pending) || 0) - lots),
+    }).eq('id', catalogId);
+  }
+}
+
 window.approvePurchase = async function(purchaseId, investorId, catalogId, lots, amount) {
+  // Pesanan Cash dicatat dari aplikasi investor, jadi nominalnya dicek dulu
+  // terhadap harga katalog. Kalau tidak cocok, admin diperingatkan sebelum
+  // batch dibuat (bukan diblokir, harga bisa saja berubah setelah pesan).
+  const catalogCheck = state.catalog.find(c => c.id === catalogId);
+  const expectedAmount = catalogCheck ? lots * (Number(catalogCheck.price_per_lot) || 0) : 0;
+  if (expectedAmount > 0 && Number(amount) !== expectedAmount) {
+    const lanjut = confirm(`Nominal pembelian ini ${rp(amount)}, tapi ${lots} lot x harga katalog ${rp(catalogCheck.price_per_lot)} = ${rp(expectedAmount)}.\n\nTetap setujui dengan nominal ${rp(amount)}?`);
+    if (!lanjut) return;
+  }
   const now = new Date();
   const nextMonth = new Date(now.getFullYear(), now.getMonth() + 1, 1);
   const defaultDateStr = `${nextMonth.getFullYear()}-${String(nextMonth.getMonth() + 1).padStart(2, '0')}-01`;
@@ -1674,10 +1709,18 @@ window.deleteAllPendingPurchases = async function() {
     setBusy(true);
     try {
       // Pesanan Cash status bayarnya juga 'pending', jangan ikut terhapus.
-      const { error } = await sb.from('investment_purchases').delete()
+      // Ambil dulu daftarnya supaya slot lots_pending yang terhapus dilepas.
+      const { data: targets, error: selErr } = await sb.from('investment_purchases')
+        .select('id, catalog_id, lots, approval_status')
         .in('payment_status', ['pending', 'failed'])
         .not('midtrans_order_id', 'like', 'CASH-%');
-      if (error) throw error;
+      if (selErr) throw selErr;
+      if (targets && targets.length > 0) {
+        const { error } = await sb.from('investment_purchases').delete()
+          .in('id', targets.map(p => p.id));
+        if (error) throw error;
+        await releasePendingLotsBulk(targets);
+      }
       await refreshLotMgmt();
       toast('Riwayat pending & gagal (selain Cash) telah dibersihkan');
     } catch (err) { alert(err.message); }
