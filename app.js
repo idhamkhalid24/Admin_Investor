@@ -1226,8 +1226,10 @@ window.openCairkanModal = function (batchId) {
       </div>
       <div class="card pad mb" style="background:var(--primary-soft)">
         <div class="grid2">
-          <div><div class="stat-label">Total Bagian Investor</div><div style="font-weight:800">${rp(s.investorShare)}</div></div>
+          <div><div class="stat-label">Hak s/d Bulan Lalu</div><div style="font-weight:800">${rp(s.allShare ?? s.investorShare)}</div></div>
           <div><div class="stat-label">Sisa Belum Cair</div><div style="font-weight:800;color:var(--warning)">${rp(unwithdrawn)}</div></div>
+          <div><div class="stat-label">Bulan Ini (cair bln depan)</div><div style="font-weight:800">${rp(s.currentShare || 0)}</div></div>
+          <div><div class="stat-label">Sudah Dicairkan</div><div style="font-weight:800">${rp(s.withdrawnAmount || 0)}</div></div>
         </div>
       </div>
       <div class="tiny">Nominal Pencairan</div>
