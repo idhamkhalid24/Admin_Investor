@@ -275,12 +275,15 @@ async function computeAllBatchStats(monthsBack = 3) {
   const productMap = new Map(state.investorProducts.map(p => [normName(p.nama_produk), p]));
   if (!productMap.size) { state.batchStats = finalStats; return; }
 
-  const months = last12Months().slice(0, monthsBack);
+  const months = last12Months();
+  let monthIndex = 0;
 
   // Ambil batch yang statusnya AKTIF
   const activeBatches = state.batches.filter(b => String(b.status).toUpperCase() === 'ACTIVE');
 
   for (const mk of months) {
+    const inPeriod = monthIndex < monthsBack;
+    monthIndex++;
     const txs = await fetchMonthTransactions(mk);
     for (const t of txs) {
       if (t.deleted) continue;
@@ -290,9 +293,12 @@ async function computeAllBatchStats(monthsBack = 3) {
           const bId = match[1];
           const pAmt = Number(match[2]);
           if (finalStats[bId]) {
-            finalStats[bId].investorShare += pAmt;
-            finalStats[bId].netProfit += pAmt; // Count as net profit too
-            finalStats[bId].txCount += 1;
+            finalStats[bId].allShare = (finalStats[bId].allShare || 0) + pAmt;
+            if (inPeriod) {
+              finalStats[bId].investorShare += pAmt;
+              finalStats[bId].netProfit += pAmt;
+              finalStats[bId].txCount += 1;
+            }
           }
         }
         continue;
@@ -342,11 +348,14 @@ async function computeAllBatchStats(monthsBack = 3) {
         for (const pb of eligibleBatches) {
           const ratio = Number(pb.amount_invested || 0) / eligibleProjCap;
           
-          finalStats[pb.id].omzet += (omzetLine * ratio);
-          finalStats[pb.id].modal += (modalLine * ratio);
-          finalStats[pb.id].netProfit += (netProfitLine * ratio);
-          finalStats[pb.id].investorShare += (invShareLine * ratio);
-          finalStats[pb.id].ownerShare += ((netProfitLine - invShareLine) * ratio);
+          finalStats[pb.id].allShare = (finalStats[pb.id].allShare || 0) + (invShareLine * ratio);
+          if (inPeriod) {
+            finalStats[pb.id].omzet += (omzetLine * ratio);
+            finalStats[pb.id].modal += (modalLine * ratio);
+            finalStats[pb.id].netProfit += (netProfitLine * ratio);
+            finalStats[pb.id].investorShare += (invShareLine * ratio);
+            finalStats[pb.id].ownerShare += ((netProfitLine - invShareLine) * ratio);
+          }
           finalStats[pb.id].persen = persen;
           
           txAssignedToBatch.add(pb.id);
@@ -550,10 +559,10 @@ function renderDashboard() {
                     </div>
                     <div>
                       <div class="stat-label" style="font-size:0.7rem">Sisa Belum Cair</div>
-                      <div style="font-weight:800;font-size:0.85rem;color:${s.investorShare - (s.withdrawnAmount || 0) > 0 ? 'var(--warning)' : 'var(--success)'}">${rp(s.investorShare - (s.withdrawnAmount || 0))}</div>
+                      <div style="font-weight:800;font-size:0.85rem;color:${(s.allShare ?? s.investorShare) - (s.withdrawnAmount || 0) > 0 ? 'var(--warning)' : 'var(--success)'}">${rp((s.allShare ?? s.investorShare) - (s.withdrawnAmount || 0))}</div>
                     </div>
                   </div>
-                  ${(s.investorShare - (s.withdrawnAmount || 0)) > 0 ? `<button class="btn success full" style="padding:6px;font-size:0.85rem;" onclick="openCairkanModal('${b.id}')"><i class="fas fa-hand-holding-dollar"></i> Cairkan</button>` : `<div class="meta" style="text-align:center;color:var(--success);font-weight:700;"><i class="fas fa-check"></i> Sudah Lunas</div>`}
+                  ${((s.allShare ?? s.investorShare) - (s.withdrawnAmount || 0)) > 0 ? `<button class="btn success full" style="padding:6px;font-size:0.85rem;" onclick="openCairkanModal('${b.id}')"><i class="fas fa-hand-holding-dollar"></i> Cairkan</button>` : `<div class="meta" style="text-align:center;color:var(--success);font-weight:700;"><i class="fas fa-check"></i> Sudah Lunas</div>`}
                   ` : `<div class="meta">Klik "Hitung" untuk lihat omzet & profit.</div>`}
                 </div>`;
               }).join('')}
@@ -1198,7 +1207,7 @@ window.openCairkanModal = function (batchId) {
   const s = state.batchStats[batchId];
   const b = state.batches.find(x => String(x.id) === String(batchId));
   if (!s || !b) return;
-  const unwithdrawn = Math.round(s.investorShare - (s.withdrawnAmount || 0));
+  const unwithdrawn = Math.round((s.allShare ?? s.investorShare) - (s.withdrawnAmount || 0));
   if (unwithdrawn <= 0) return toast('Tidak ada sisa profit yang bisa dicairkan', true);
 
   const modal = $('cairkanModal');
@@ -1229,7 +1238,7 @@ window.confirmCairkan = async function (batchId) {
   const period = $('distPeriod').value.trim() || monthKey();
   const note = $('distNote').value.trim();
   const amount = Number($('distAmount').value);
-  const unwithdrawn = Math.round(s.investorShare - (s.withdrawnAmount || 0));
+  const unwithdrawn = Math.round((s.allShare ?? s.investorShare) - (s.withdrawnAmount || 0));
   
   if (!amount || amount <= 0 || amount > unwithdrawn) {
     return toast('Nominal pencairan tidak valid', true);
