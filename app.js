@@ -1087,8 +1087,38 @@ window.deleteBatch = async function (id, name) {
   requireAdminPin(async () => {
     setBusy(true);
     try {
+      // Kembalikan lot terjual ke katalog supaya slotnya tidak hilang.
+      // Lot dihitung dari pembelian yang terhubung ke batch ini; batch
+      // manual tanpa pembelian dihitung dari nominal / harga per lot.
+      const batchObj = state.batches.find(b => String(b.id) === String(id));
+      const { data: linked } = await sb.from('investment_purchases')
+        .select('lots, catalog_id').eq('batch_id', id);
       const { error } = await sb.from('investment_batches').delete().eq('id', id);
       if (error) throw error;
+      const perCatalog = {};
+      for (const p of linked || []) {
+        if (p.catalog_id) perCatalog[p.catalog_id] = (perCatalog[p.catalog_id] || 0) + (Number(p.lots) || 0);
+      }
+      if (Object.keys(perCatalog).length === 0 && batchObj) {
+        const cat = (state.catalog || []).find(c =>
+          c.batch_name.trim().toLowerCase() === String(batchObj.batch_name || '').trim().toLowerCase());
+        const price = Number(cat?.price_per_lot) || 0;
+        const estLots = price > 0 ? Math.round((Number(batchObj.amount_invested) || 0) / price) : 0;
+        if (cat && estLots > 0 && estLots * price === Number(batchObj.amount_invested)) {
+          perCatalog[cat.id] = estLots;
+        }
+      }
+      for (const [catalogId, lotsBack] of Object.entries(perCatalog)) {
+        const { data: cat } = await sb.from('investment_batch_catalog')
+          .select('lots_sold, max_lots').eq('id', catalogId).single();
+        if (!cat) continue;
+        const newSold = Math.max(0, (Number(cat.lots_sold) || 0) - lotsBack);
+        await sb.from('investment_batch_catalog').update({
+          lots_sold: newSold,
+          status: newSold >= (Number(cat.max_lots) || 0) ? 'full' : 'open',
+        }).eq('id', catalogId);
+      }
+      await loadCatalog();
       await loadBatches();
       render();
       toast('Batch dihapus');
@@ -1649,10 +1679,17 @@ window.approvePurchase = async function(purchaseId, investorId, catalogId, lots,
       throw batchErr;
     }
     await sb.from('investment_purchases').update({ batch_id: newBatch.id }).eq('id', purchaseId);
+    // Baca katalog segar, angka di memori halaman bisa ketinggalan
+    // kalau ada pembelian lain yang baru disetujui.
+    const { data: freshCat } = await sb.from('investment_batch_catalog')
+      .select('lots_sold, lots_pending, max_lots').eq('id', catalogId).single();
+    const baseSold = Number(freshCat?.lots_sold ?? catalog?.lots_sold) || 0;
+    const basePending = Number(freshCat?.lots_pending ?? catalog?.lots_pending) || 0;
+    const baseMax = Number(freshCat?.max_lots ?? catalog?.max_lots) || 0;
     await sb.from('investment_batch_catalog').update({
-      lots_sold: (catalog?.lots_sold || 0) + lots,
-      lots_pending: Math.max(0, (catalog?.lots_pending || 0) - lots),
-      status: ((catalog?.lots_sold || 0) + lots) >= (catalog?.max_lots || 0) ? 'full' : 'open',
+      lots_sold: baseSold + lots,
+      lots_pending: Math.max(0, basePending - lots),
+      status: (baseSold + lots) >= baseMax ? 'full' : 'open',
     }).eq('id', catalogId);
     notifyInvestorDirect(
       investorId,
